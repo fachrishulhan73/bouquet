@@ -1,0 +1,551 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>Buket untukmu ♥</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; background: #000; overflow: hidden; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #e9e9f2; }
+  #stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #overlay {
+    position: fixed; inset: 0; z-index: 20;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: rgba(0,0,0,.55); backdrop-filter: blur(2px);
+    transition: opacity .5s ease;
+  }
+  #overlay.hide { opacity: 0; pointer-events: none; }
+  #startBtn {
+    font: 600 1.05rem/1 system-ui, sans-serif; color: #ffe6ef;
+    background: linear-gradient(180deg,#a8184e,#6b0a2b);
+    border: 0; border-radius: 999px; padding: 16px 26px; cursor: pointer;
+    box-shadow: 0 8px 30px rgba(170,20,74,.5); touch-action: manipulation;
+  }
+  #startBtn:active { transform: scale(.97); }
+  #overlay .sub { margin: 0; font-size: .85rem; color: #e3c6d4; opacity: .85; }
+
+  #controls {
+    position: fixed; z-index: 15;
+    right: 12px; bottom: calc(12px + env(safe-area-inset-bottom));
+    display: flex; gap: 10px;
+  }
+  #controls button {
+    width: 46px; height: 46px; border-radius: 50%;
+    border: 1px solid rgba(214,80,140,.32);
+    background: rgba(38,12,24,.55); color: #f6dbe6; font-size: 20px; line-height: 1;
+    display: grid; place-items: center; cursor: pointer;
+    backdrop-filter: blur(6px); touch-action: manipulation;
+  }
+  #controls button:active { transform: scale(.94); }
+
+  #note {
+    position: fixed; z-index: 25; left: 50%; transform: translateX(-50%);
+    bottom: calc(74px + env(safe-area-inset-bottom));
+    padding: 8px 14px; border-radius: 999px;
+    background: rgba(44,14,26,.82); border: 1px solid rgba(214,80,140,.28);
+    color: #f0d3e0; font-size: .8rem; white-space: nowrap;
+    opacity: 0; transition: opacity .3s ease; pointer-events: none;
+  }
+  #note.show { opacity: 1; }
+</style>
+</head>
+<body>
+<canvas id="stage" aria-hidden="true"></canvas>
+
+<div id="overlay">
+  <button id="startBtn" type="button">OPEN &amp; Play Music</button>
+  <p class="sub">atau tap di mana saja untuk mulai</p>
+</div>
+
+<div id="controls">
+  <button id="playBtn" type="button" aria-label="Putar atau jeda musik">▶</button>
+  <button id="muteBtn" type="button" aria-label="Bisukan atau nyalakan musik">🔊</button>
+</div>
+
+<div id="note" role="status" aria-live="polite"></div>
+
+<audio id="bgm" src="./deftones.mp3" loop preload="metadata" playsinline></audio>
+
+<script>
+"use strict";
+/* Animasi ASCII buket diporting dari bouquet3d.py ke canvas. */
+
+const FPS = 24, SPIN_SPEED = 0.6, TILT = 0.30, CAM_DIST = 4.0;
+const NUM_HEARTS = 18, PIVOT_Y = 0.2;
+const SHADE = ".:-=+*%@", PETAL_SHADE = "+*#%";
+
+const GREENS = [22, 28, 28, 34, 35, 71, 77, 114];
+const PAPER = [101, 144, 187, 223, 230, 231];
+const RIBBON = [88, 125, 161, 197, 204, 211];
+const HEART_COLORS = [161, 197, 204, 205, 211, 218];
+
+/* Peony burgundy: burgundy gelap ke merah anggur, pusat gelap, highlight merah muda tua */
+const BURGUNDY = [52, 88, 89, 124, 160, 197];
+const BURGUNDY_DEEP = [52, 88, 124, 161, 197];
+const WINE = [52, 89, 125, 161, 197];
+const CRIMSON = [88, 124, 160, 161, 204];
+const ROSE = [125, 161, 168, 204, 211];
+const PEONY_CENTER = [52, 58, 88, 94, 124];
+
+const DISC_TYPES = [
+  [BURGUNDY, PEONY_CENTER, 8], [BURGUNDY_DEEP, PEONY_CENTER, 7],
+  [CRIMSON, PEONY_CENTER, 9], [WINE, PEONY_CENTER, 8],
+  [ROSE, PEONY_CENTER, 7], [BURGUNDY_DEEP, PEONY_CENTER, 10],
+];
+const TULIP_COLORS = [BURGUNDY, WINE, ROSE];
+
+const _L = [-0.45, 0.6, 0.66];
+const _n = Math.hypot(_L[0], _L[1], _L[2]);
+const LX = _L[0] / _n, LY = _L[1] / _n, LZ = _L[2] / _n;
+
+const norm = v => { const m = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / m, v[1] / m, v[2] / m]; };
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const add = (p, d, k) => [p[0] + d[0] * k, p[1] + d[1] * k, p[2] + d[2] * k];
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function buildScene() {
+  const r = mulberry32(21);
+  const rnd = { random: r, uniform: (a, b) => a + (b - a) * r() };
+  const pts = [];
+  const neck = [0.0, -0.12, 0.0];
+  const C = [0.0, 0.12, 0.0], D = 0.70, N = 16;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const rad = d => d * Math.PI / 180;
+
+  const heads = [];
+  for (let i = 0; i < N; i++) {
+    const el = rad(88 - 60 * Math.sqrt(i / (N - 1)));
+    const az = i * golden;
+    const d = [Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az)];
+    heads.push([add(C, d, D * rnd.uniform(0.92, 1.05)), norm(d)]);
+  }
+
+  const tulipSlots = new Set([3, 8]);
+  const flowers = [];
+  let discI = 0;
+  for (let idx = 0; idx < N; idx++) {
+    const [pos, axis] = heads[idx];
+    const base = add(pos, axis, -0.03);
+    for (let j = 0; j < 70; j++) {
+      const t = j / 69;
+      pts.push({
+        x: base[0] + (neck[0] - base[0]) * t, y: base[1] + (neck[1] - base[1]) * t,
+        z: base[2] + (neck[2] - base[2]) * t, nx: axis[0], ny: 0.0, nz: axis[2],
+        pal: GREENS, tone: -0.15, two: true, over: null,
+      });
+    }
+    if (tulipSlots.has(idx)) {
+      let nT = 0; for (const k of tulipSlots) if (k < idx) nT++;
+      flowers.push({ pos, kind: "tulip", pal: TULIP_COLORS[nT % TULIP_COLORS.length], cpal: null,
+                     nPet: 0, R: 0.13, seed: rnd.uniform(0, 6.28) });
+    } else {
+      const [petals, center, nPet] = DISC_TYPES[discI % DISC_TYPES.length];
+      discI++;
+      flowers.push({ pos, kind: "disc", pal: petals, cpal: center, nPet,
+                     R: rnd.uniform(0.14, 0.20), seed: rnd.uniform(0, 6.28) });
+    }
+  }
+
+  for (let i = 0; i < 8; i++) {
+    const a = (i + 0.4) / 8 * 2 * Math.PI;
+    const c = Math.cos(a), s = Math.sin(a);
+    const base = [0.26 * c, 0.30, 0.26 * s];
+    const d = norm([c, 0.15, s]);
+    const side = [-s, 0.0, c];
+    const nn = norm(cross(side, d));
+    const L = 0.30, W = 0.07;
+    for (let ti = 0; ti < 32; ti++) {
+      const t = ti / 31;
+      for (let wi = -5; wi <= 5; wi++) {
+        const w = wi / 5, curl = 0.025 * w * w;
+        pts.push({
+          x: base[0] + d[0] * L * t + side[0] * W * Math.sin(Math.PI * t) * w + nn[0] * curl,
+          y: base[1] + d[1] * L * t - 0.10 * t * t + nn[1] * curl,
+          z: base[2] + d[2] * L * t + side[2] * W * Math.sin(Math.PI * t) * w + nn[2] * curl,
+          nx: nn[0], ny: nn[1], nz: nn[2], pal: GREENS, tone: wi === 0 ? -0.25 : 0.0, two: true, over: null,
+        });
+      }
+    }
+  }
+
+  const y0 = -0.20, y1 = 0.30, r0 = 0.06, r1 = 0.36;
+  const k = (r1 - r0) / (y1 - y0), rings = 50;
+  for (let i = 0; i < rings; i++) {
+    const t = i / (rings - 1);
+    const rr = r0 + (r1 - r0) * t;
+    const count = Math.max(8, Math.floor(170 * rr));
+    for (let j = 0; j < count; j++) {
+      const ph = (j + rnd.random()) / count * 2 * Math.PI;
+      const c = Math.cos(ph), s = Math.sin(ph);
+      let y = y0 + (y1 - y0) * t;
+      if (t > 0.9) y += 0.03 * Math.sin(9 * ph);
+      const fold = 0.3 * (Math.abs(Math.sin(5 * ph)) - 0.6);
+      const nn = norm([c, -k, s]);
+      pts.push({ x: rr * c, y, z: rr * s, nx: nn[0], ny: nn[1], nz: nn[2], pal: PAPER, tone: fold, two: false, over: null });
+    }
+  }
+
+  for (let i = 0; i < 7; i++) {
+    const a = i / 7 * 2 * Math.PI;
+    const sx = 0.025 * Math.cos(a), sz = 0.025 * Math.sin(a);
+    for (let j = 0; j < 40; j++) {
+      const t = j / 39;
+      pts.push({ x: sx * (1 + 1.2 * t), y: -0.20 - 0.30 * t, z: sz * (1 + 1.2 * t),
+                 nx: Math.cos(a), ny: 0.0, nz: Math.sin(a), pal: GREENS, tone: -0.1, two: true, over: null });
+    }
+  }
+
+  const by = -0.12;
+  const br = r0 + k * (by - y0) + 0.01;
+  for (let j = 0; j < 90; j++) {
+    const ph = j / 90 * 2 * Math.PI;
+    for (const dy of [-0.012, 0.0, 0.012]) {
+      pts.push({ x: br * Math.cos(ph), y: by + dy, z: br * Math.sin(ph),
+                 nx: Math.cos(ph), ny: 0.0, nz: Math.sin(ph), pal: RIBBON, tone: 0.0, two: false, over: null });
+    }
+  }
+  const knot = [0.0, by, br + 0.01];
+  for (const sideDir of [-1, 1]) {
+    for (let j = 0; j < 70; j++) {
+      const a = j / 70 * 2 * Math.PI;
+      const lx = sideDir * (0.07 + 0.07 * Math.cos(a));
+      const ly = 0.04 * Math.sin(a) + 0.02 * (0.07 + 0.07 * Math.cos(a)) / 0.14;
+      for (const fill of [1.0, 0.7]) {
+        pts.push({ x: knot[0] + lx * fill, y: knot[1] + ly * fill, z: knot[2] + 0.01,
+                   nx: sideDir * 0.3, ny: 0.2, nz: 0.93, pal: RIBBON, tone: 0.1, two: true, over: null });
+      }
+    }
+    for (let j = 0; j < 30; j++) {
+      const t = j / 29;
+      pts.push({ x: knot[0] + sideDir * 0.06 * t, y: knot[1] - 0.15 * t, z: knot[2] + 0.015,
+                 nx: sideDir * 0.2, ny: 0.0, nz: 0.98, pal: RIBBON,
+                 tone: -0.05 + 0.05 * Math.sin(t * 9), two: true, over: null });
+    }
+  }
+  for (const dx of [-0.01, 0.0, 0.01]) {
+    pts.push({ x: dx, y: by, z: knot[2] + 0.02, nx: 0, ny: 0, nz: 1, pal: RIBBON, tone: 0.2, two: true, over: "@" });
+  }
+
+  const babies = [];
+  for (let i = 0; i < 90; i++) {
+    const a = rnd.random() * 2 * Math.PI, el = rnd.uniform(0.3, 1.4), rr = rnd.uniform(0.40, 0.58);
+    babies.push({ x: rr * Math.cos(a) * Math.cos(el), y: C[1] + rr * Math.sin(el),
+                  z: rr * Math.sin(a) * Math.cos(el), phase: rnd.uniform(0, 6.28) });
+  }
+
+  const sparkles = [];
+  for (let i = 0; i < 30; i++) {
+    const a = rnd.random() * 2 * Math.PI, rr = rnd.uniform(0.75, 0.95);
+    sparkles.push({ x: rr * Math.cos(a), y: rnd.uniform(-0.3, 1.0), z: rr * Math.sin(a),
+                    phase: rnd.uniform(0, 6.28), speed: rnd.uniform(1.5, 4.0) });
+  }
+
+  return { pts, flowers, babies, sparkles };
+}
+
+const scene = buildScene();
+const hearts = [];
+
+function updateHearts(dt) {
+  while (hearts.length < NUM_HEARTS) {
+    hearts.push({ x: Math.random(), y: 1.0 + Math.random(), v: 0.03 + Math.random() * 0.05,
+                  phase: Math.random() * 6.28, color: HEART_COLORS[(Math.random() * HEART_COLORS.length) | 0] });
+  }
+  for (const h of hearts) {
+    h.y -= h.v * dt;
+    if (h.y < 0) { h.x = Math.random(); h.y = 1.0; h.color = HEART_COLORS[(Math.random() * HEART_COLORS.length) | 0]; }
+  }
+}
+
+/* ansi 256 -> rgb */
+const rgbCache = new Map();
+function ansi256(code) {
+  let c = rgbCache.get(code);
+  if (c) return c;
+  if (code < 16) {
+    const std = [[0,0,0],[128,0,0],[0,128,0],[128,128,0],[0,0,128],[128,0,128],[0,128,128],
+      [192,192,192],[128,128,128],[255,0,0],[0,255,0],[255,255,0],[0,0,255],[255,0,255],[0,255,255],[255,255,255]];
+    c = std[code] || [255, 255, 255];
+  } else if (code < 232) {
+    const n = code - 16, lv = [0, 95, 135, 175, 215, 255];
+    c = [lv[Math.floor(n / 36)], lv[Math.floor((n % 36) / 6)], lv[n % 6]];
+  } else {
+    const v = 8 + (code - 232) * 10;
+    c = [v, v, v];
+  }
+  c = "rgb(" + c[0] + "," + c[1] + "," + c[2] + ")";
+  rgbCache.set(code, c);
+  return c;
+}
+
+const canvas = document.getElementById("stage");
+const ctx = canvas.getContext("2d", { alpha: false });
+let cols = 0, rows = 0, cw = 8, ch = 16;
+let bufChars = null, bufColors = null, bufZ = null;
+
+function syncCanvas() {
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(1, Math.round(rect.width));
+  const cssH = Math.max(1, Math.round(rect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.round(cssW * dpr), h = Math.round(cssH * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  ch = Math.max(9, Math.min(22, cssH / 44));
+  cw = ch * 0.55;
+  cols = Math.max(20, Math.floor(cssW / cw));
+  rows = Math.max(14, Math.floor(cssH / ch));
+
+  const n = cols * rows;
+  if (!bufChars || bufChars.length !== n) {
+    bufChars = new Array(n);
+    bufColors = new Int16Array(n);
+    bufZ = new Float32Array(n);
+  }
+  return { cssW, cssH };
+}
+
+function render(t) {
+  const n = cols * rows;
+  const chars = bufChars, colors = bufColors, zbuf = bufZ;
+  chars.fill(" "); colors.fill(0); zbuf.fill(-1e9);
+
+  const viewRows = rows;
+  const scale = Math.max(1.0, Math.min((viewRows - 2) / 1.45, (cols - 2) / 2.7));
+  const sxScale = scale * 2.0;
+  const cx = cols / 2;
+  const cy = 1 + 0.78 * scale;
+
+  const ang = t * SPIN_SPEED;
+  const ca = Math.cos(ang), sa = Math.sin(ang);
+  const ct = Math.cos(TILT), st = Math.sin(TILT);
+
+  const P = [0, 0, 0];
+  function project(x, y, z) {
+    const xr = x * ca - z * sa, zr = x * sa + z * ca;
+    const yp = y - PIVOT_Y;
+    const yt = yp * ct - zr * st, zt = yp * st + zr * ct;
+    const f = CAM_DIST / (CAM_DIST - zt);
+    P[0] = Math.floor(cx + xr * f * sxScale);
+    P[1] = Math.floor(cy - yt * f * scale);
+    P[2] = zt;
+    return P;
+  }
+  const F = [0, 0, 0, 0];
+  function projectF(x, y, z) {
+    const xr = x * ca - z * sa, zr = x * sa + z * ca;
+    const yp = y - PIVOT_Y;
+    const yt = yp * ct - zr * st, zt = yp * st + zr * ct;
+    const f = CAM_DIST / (CAM_DIST - zt);
+    F[0] = cx + xr * f * sxScale; F[1] = cy - yt * f * scale; F[2] = zt; F[3] = f;
+    return F;
+  }
+  function plot(col, row, z, ch2, color) {
+    if (row >= 0 && row < viewRows && col >= 0 && col < cols) {
+      const i = row * cols + col;
+      if (z > zbuf[i]) { zbuf[i] = z; chars[i] = ch2; colors[i] = color; }
+    }
+  }
+
+  for (const h of hearts) {
+    const col = ((Math.floor((h.x + 0.015 * Math.sin(t * 1.2 + h.phase)) * cols) % cols) + cols) % cols;
+    plot(col, Math.floor(h.y * viewRows), -50, "♥", h.color);
+  }
+
+  for (const p of scene.pts) {
+    const pr = project(p.x, p.y, p.z);
+    const col = pr[0], row = pr[1], zt = pr[2];
+    const nxr = p.nx * ca - p.nz * sa, nzr = p.nx * sa + p.nz * ca;
+    const nyt = p.ny * ct - nzr * st, nzt = p.ny * st + nzr * ct;
+    let dot = nxr * LX + nyt * LY + nzt * LZ;
+    if (p.two && dot < 0) dot = -dot * 0.55;
+    let b = 0.25 + 0.75 * Math.max(0.0, dot) + p.tone;
+    b = Math.min(0.999, Math.max(0.0, b));
+    const ch2 = p.over || SHADE[Math.floor(b * SHADE.length)];
+    plot(col, row, zt, ch2, p.pal[Math.floor(b * p.pal.length)]);
+  }
+
+  for (const fl of scene.flowers) {
+    const fr = projectF(fl.pos[0], fl.pos[1], fl.pos[2]);
+    const fx = fr[0], fy = fr[1], zt = fr[2], f = fr[3];
+    const rx = fl.R * f * sxScale, ry = fl.R * f * scale;
+    const dim = -0.4 * (1 - Math.min(1.0, Math.max(0.0, (zt + 0.6) / 1.2)));
+    const rot = fl.seed + ang * 0.7;
+    const rowA = Math.floor(fy - ry) - 1, rowB = Math.floor(fy + ry) + 2;
+    const colA = Math.floor(fx - rx) - 1, colB = Math.floor(fx + rx) + 2;
+    for (let row = rowA; row < rowB; row++) {
+      const dy = (row + 0.5 - fy) / ry;
+      for (let col = colA; col < colB; col++) {
+        const dx = (col + 0.5 - fx) / rx;
+        if (fl.kind === "disc") {
+          const s = Math.sqrt(dx * dx + dy * dy);
+          if (s > 1.0) continue;
+          const ph = Math.atan2(dy, dx);
+
+          if (s < 0.24) {
+            /* inti peony: kerut padat dan gelap */
+            const ruf = 0.5 + 0.5 * Math.cos(fl.nPet * 1.1 * (ph + rot * 1.3) + s * 24);
+            let b = 0.32 + 0.34 * ruf - 0.20 * dy + dim;
+            b = Math.min(0.999, Math.max(0.0, b));
+            plot(col, row, zt + 0.08, ruf > 0.55 ? "@" : "o", fl.cpal[Math.floor(b * fl.cpal.length)]);
+            continue;
+          }
+
+          /* kelopak peony berlapis: cincin bergelombang + seam antar kelopak */
+          const warp = 0.07 * Math.sin(fl.nPet * (ph + rot)) + 0.03 * Math.sin(2.5 * fl.nPet * (ph + rot) + 1.3);
+          let L = Math.floor((s + warp - 0.24) / 0.19);
+          L = Math.max(0, Math.min(3, L));
+          const npet = fl.nPet + L * 2;
+          const aoff = rot * (0.7 + 0.3 * L) + L * 1.2;
+          const ang = npet * 0.5 * (ph + aoff);
+          const band = Math.min(1.0, Math.max(0.0, (s + warp - 0.24) / 0.19 - L));
+          const groove = Math.abs(Math.sin(ang));
+          const tip = Math.sin(ang * 2 + s * 7);
+          let b = 0.46 + 0.30 * band - 0.34 * groove - 0.10 * tip - 0.24 * dy - 0.14 * dx + dim;
+          b -= 0.15 * (1 - L / 3);
+          b = Math.min(0.999, Math.max(0.0, b));
+          plot(col, row, zt + 0.05 * (1 - s),
+               PETAL_SHADE[Math.floor(b * PETAL_SHADE.length)], fl.pal[Math.floor(b * fl.pal.length)]);
+        } else {
+          const v = (1 - dy) / 2;
+          if (v < 0 || v > 1) continue;
+          const hw = 0.62 * Math.sin(Math.PI * 0.5 * Math.min(1.0, v * 1.5 + 0.05));
+          if (hw <= 0 || Math.abs(dx) > hw) continue;
+          const xn = dx / hw;
+          if (v > 0.72 + 0.28 * Math.pow(Math.cos(1.5 * Math.PI * xn), 2)) continue;
+          const seam = (Math.abs(Math.abs(xn) - 0.33) < 0.12 && v > 0.3) ? -0.25 : 0.0;
+          let b = 0.55 - 0.3 * xn + 0.1 * v + seam + dim;
+          b = Math.min(0.999, Math.max(0.0, b));
+          plot(col, row, zt + 0.03,
+               PETAL_SHADE[Math.floor(b * PETAL_SHADE.length)], fl.pal[Math.floor(b * fl.pal.length)]);
+        }
+      }
+    }
+  }
+
+  for (const bb of scene.babies) {
+    const pr = project(bb.x, bb.y, bb.z);
+    const star = Math.sin(t * 2 + bb.phase) > 0.6;
+    plot(pr[0], pr[1], pr[2] + 0.02, star ? "*" : "·", star ? 231 : 255);
+  }
+
+  for (const sp of scene.sparkles) {
+    const pr = project(sp.x, sp.y, sp.z);
+    const tw = Math.sin(t * sp.speed + sp.phase);
+    if (tw > 0.85) plot(pr[0], pr[1], pr[2], "*", 231);
+    else if (tw > 0.4) plot(pr[0], pr[1], pr[2], "+", 225);
+    else if (tw > 0.0) plot(pr[0], pr[1], pr[2], "·", 218);
+  }
+}
+
+function draw(cssW, cssH) {
+  ctx.fillStyle = "#050508";
+  ctx.fillRect(0, 0, cssW, cssH);
+  ctx.font = (ch * 0.92).toFixed(2) + "px ui-monospace, SFMono-Regular, Cascadia Mono, Consolas, 'DejaVu Sans Mono', monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  let last = -1;
+  for (let row = 0; row < rows; row++) {
+    const y = row * ch + ch * 0.5;
+    const base = row * cols;
+    for (let col = 0; col < cols; col++) {
+      const i = base + col;
+      const g = bufChars[i];
+      if (g === " ") continue;
+      const code = bufColors[i];
+      if (code !== last) { ctx.fillStyle = ansi256(code); last = code; }
+      ctx.fillText(g, col * cw, y);
+    }
+  }
+}
+
+let lastTime = performance.now();
+let startTime = performance.now();
+let acc = 0;
+const step = 1 / FPS;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  let dt = (now - lastTime) / 1000;
+  lastTime = now;
+  if (dt > 0.25) dt = 0.25;
+  acc += dt;
+  if (acc < step) return;
+  const t = (now - startTime) / 1000;
+  const frameDt = acc;
+  acc = 0;
+  const dims = syncCanvas();
+  updateHearts(frameDt);
+  render(t);
+  draw(dims.cssW, dims.cssH);
+}
+
+/* ===== Audio + UI ===== */
+const audio = document.getElementById("bgm");
+const overlay = document.getElementById("overlay");
+const playBtn = document.getElementById("playBtn");
+const muteBtn = document.getElementById("muteBtn");
+const note = document.getElementById("note");
+let noteTimer = 0;
+
+function showNote(msg) {
+  note.textContent = msg;
+  note.classList.add("show");
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => note.classList.remove("show"), 3500);
+}
+
+function updateControls() {
+  playBtn.textContent = audio.paused ? "▶" : "⏸";
+  muteBtn.textContent = (audio.muted || audio.volume === 0) ? "🔇" : "🔊";
+}
+
+function tryPlay() {
+  try {
+    const p = audio.play();
+    if (p && typeof p.catch === "function") p.catch(() => showNote("Audio tidak tersedia"));
+  } catch (e) {
+    showNote("Audio tidak tersedia");
+  }
+}
+
+let started = false;
+function startShow() {
+  if (started) return;
+  started = true;
+  overlay.classList.add("hide");
+  tryPlay();
+  updateControls();
+}
+
+overlay.addEventListener("click", startShow);
+playBtn.addEventListener("click", () => {
+  if (audio.paused) tryPlay(); else audio.pause();
+  updateControls();
+});
+muteBtn.addEventListener("click", () => {
+  audio.muted = !audio.muted;
+  updateControls();
+});
+audio.addEventListener("play", updateControls);
+audio.addEventListener("pause", updateControls);
+audio.addEventListener("volumechange", updateControls);
+audio.addEventListener("error", () => showNote("Audio tidak tersedia"));
+
+updateControls();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
